@@ -5,7 +5,7 @@ import constants as c
 import numpy as np
 import matplotlib.pyplot as plt
 from motor_sim import run_regression_simulation
-from performance import calc_cf
+from performance import calc_cf, calc_thrust_components
 from trajectory import rocket_2dof
 
 # Rocket parameters
@@ -21,6 +21,9 @@ L_case = 4.6 * c.IN2M # m
 d_throat = 0.25 * c.IN2M # m
 d_exit = 0.630 * c.IN2M # m
 motor_params = [id_case, L_case, d_throat, d_exit]
+throat_area = 0.25 * np.pi * d_throat**2
+exit_area = 0.25 * np.pi * d_exit**2
+ambient_pressure = 101325.0
 
 # Propellant parameters
 rho_p = 0.06068 * c.LBM2KG / c.IN32M3 # kg/m^3
@@ -43,6 +46,27 @@ time_arr, p_arr, m_prop_arr, thrust_arr = run_regression_simulation(
 burn_data = [time_arr, p_arr, m_prop_arr]
 
 TWR_LO = thrust_arr[0] / (c.g * (m_inert_total + m_prop_arr[0]))
+first_zero_thrust = np.flatnonzero(thrust_arr <= 0.0)
+if first_zero_thrust.size:
+    i_zero_thrust = first_zero_thrust[0]
+    zero_thrust_pc = p_arr[i_zero_thrust]
+    momentum_thrust, pressure_thrust = calc_thrust_components(
+        zero_thrust_pc, ambient_pressure, throat_area, exit_area, gamma
+    )
+    print(
+        f"First zero-thrust point: Pc = {zero_thrust_pc * c.PA2PSI:.2f} psi "
+        f"vs. ambient Pa = {ambient_pressure * c.PA2PSI:.2f} psi "
+        f"(Pc/Pa = {zero_thrust_pc / ambient_pressure:.6f}) "
+        f"at t = {time_arr[i_zero_thrust]:.3f} s"
+    )
+    print(
+        f"  Momentum thrust: {momentum_thrust:.3f} N "
+        f"({momentum_thrust / c.LBF2N:.3f} lbf)"
+    )
+    print(
+        f"  Pressure thrust: {pressure_thrust:+.3f} N "
+        f"({pressure_thrust / c.LBF2N:+.3f} lbf)"
+    )
 
 # Run 2dof
 t, x, z, vx, vz, ax, az = rocket_2dof(rocket_params, motor_params, prop_params, launch_params, burn_data)
@@ -64,17 +88,28 @@ flight_time_pc = (
     flight_time[first_nonzero_pc:last_nonzero_pc + 1] - flight_time[first_nonzero_pc]
 )
 flight_pc_psi = flight_pc_psi[first_nonzero_pc:last_nonzero_pc + 1]
+flight_time_pc, unique_pc_indices = np.unique(
+    flight_time_pc, return_index=True
+)
+flight_pc_psi = flight_pc_psi[unique_pc_indices]
 
 # Estimate flight thrust from measured chamber pressure and the nozzle geometry.
-throat_area = 0.25 * np.pi * d_throat**2
-exit_area = 0.25 * np.pi * d_exit**2
-ambient_pressure = 101325.0
 flight_pc_for_thrust = np.maximum(flight_pc_pa, 0.0)
 flight_thrust_arr = np.array([
     calc_cf(pc, ambient_pressure, throat_area, exit_area, gamma) * pc * throat_area
     for pc in flight_pc_for_thrust
 ])
-flight_thrust_arr = flight_thrust_arr[first_nonzero_pc:last_nonzero_pc + 1]
+flight_thrust_arr = flight_thrust_arr[
+    first_nonzero_pc:last_nonzero_pc + 1
+][unique_pc_indices]
+t_flight_thrust, x_flight_thrust, z_flight_thrust, *_ = rocket_2dof(
+    rocket_params,
+    motor_params,
+    prop_params,
+    launch_params,
+    burn_data,
+    thrust_data=(flight_time_pc, flight_thrust_arr),
+)
 
 speed = np.hypot(vx, vz) # m/s
 accel = np.hypot(ax, az) # m/s^2
@@ -106,7 +141,11 @@ fig, axs = plt.subplots(3, 2, figsize=(12, 11))
 ax_traj, ax_alt, ax_spd, ax_acc, ax_pc, ax_thrust = axs.flat
 
 # Trajectory
-ax_traj.plot(x, z, **line)
+ax_traj.plot(x, z, label="Simulation", **line)
+ax_traj.plot(
+    x_flight_thrust, z_flight_thrust, color="#e07a24", lw=2,
+    label="Measured Pc-derived thrust"
+)
 ax_traj.plot(x[i_apo], z[i_apo], "o", color="#2a6fdb", ms=8)
 ax_traj.annotate(f"Apogee {z[i_apo]:.0f} m", (x[i_apo], z[i_apo]),
                  textcoords="offset points", xytext=(8, -14))
@@ -114,6 +153,7 @@ ax_traj.set_xlabel("Downrange [m]")
 ax_traj.set_ylabel("Altitude [m]")
 ax_traj.set_title("Trajectory")
 ax_traj.set_aspect("equal", adjustable="datalim")
+ax_traj.legend()
 
 # Altitude
 ax_alt.plot(t, z, **line)
@@ -166,6 +206,10 @@ ax_height_compare.plot(t, z * c.M2FT, color="#2a6fdb", lw=2, label="Simulation")
 ax_height_compare.plot(
     flight_time_height, flight_height * c.M2FT, color="#e07a24", lw=1.5,
     label="Flight data"
+)
+ax_height_compare.plot(
+    t_flight_thrust, z_flight_thrust * c.M2FT, color="#2ca02c", lw=2.5,
+    label="2DOF with measured Pc-derived thrust"
 )
 ax_height_compare.set_xlim(0.0, flight_time_height[-1])
 ax_height_compare.set_xlabel("Time [s]")
