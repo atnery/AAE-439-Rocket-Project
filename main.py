@@ -78,8 +78,25 @@ with flight_csv.open(newline="", encoding="utf-8") as file:
 flight_time = np.array([float(row["time"]) for row in flight_data])
 flight_height = np.array([float(row["height"]) for row in flight_data])
 first_nonzero_height = np.flatnonzero(flight_height != 0.0)[0]
-flight_time_height = flight_time[first_nonzero_height:] - flight_time[first_nonzero_height]
-flight_height = flight_height[first_nonzero_height:]
+launch_index = np.flatnonzero(flight_time >= 0.0)[0]
+flight_time_height = flight_time[launch_index:] - flight_time[launch_index]
+flight_height = flight_height[launch_index:]
+flight_acceleration_mps2 = np.array([float(row["acceleration"]) for row in flight_data])[
+    launch_index:
+]
+flight_acceleration_mps2 = -flight_acceleration_mps2
+flight_dt = np.diff(flight_time_height)
+flight_speed_integrated = np.zeros_like(flight_time_height)
+flight_height_integrated = np.zeros_like(flight_time_height)
+for i in range(1, flight_time_height.size):
+    flight_speed_integrated[i] = flight_speed_integrated[i - 1] + (
+        0.5 * (flight_acceleration_mps2[i - 1] + flight_acceleration_mps2[i])
+        * flight_dt[i - 1]
+    )
+    flight_height_integrated[i] = flight_height_integrated[i - 1] + (
+        0.5 * (flight_speed_integrated[i - 1] + flight_speed_integrated[i])
+        * flight_dt[i - 1]
+    )
 flight_pc_pa = np.array([float(row["motor_pressure"]) for row in flight_data])
 flight_pc_psi = flight_pc_pa * c.PA2PSI
 nonzero_pc = np.flatnonzero(flight_pc_pa > 0.0)
@@ -117,7 +134,7 @@ accel = np.hypot(ax, az) # m/s^2
 i_apo = np.argmax(z)
 i_v = np.argmax(speed)
 i_a = np.argmax(accel)
-actual_apogee = np.max(flight_height)
+actual_apogee = np.max(flight_height_integrated)
 apogee_delta = actual_apogee - z[i_apo]
 apogee_delta_pct = 100.0 * apogee_delta / z[i_apo]
 
@@ -137,8 +154,8 @@ print("\n")
 t_burn = time_arr[-1]
 line = dict(color="#2a6fdb", lw=2)
 
-fig, axs = plt.subplots(3, 2, figsize=(12, 11))
-ax_traj, ax_alt, ax_spd, ax_acc, ax_pc, ax_thrust = axs.flat
+fig, axs = plt.subplots(2, 2, figsize=(12, 9))
+ax_traj, ax_alt, ax_pc, ax_thrust = axs.flat
 
 # Trajectory
 ax_traj.plot(x, z, label="Simulation", **line)
@@ -158,21 +175,14 @@ ax_traj.legend()
 # Altitude
 ax_alt.plot(t, z, **line)
 ax_alt.plot(t[i_apo], z[i_apo], "o", color="#2a6fdb", ms=8)
+ax_alt.plot(
+    flight_time_height, flight_height_integrated, color="#e07a24", lw=1.5,
+    label="Integrated acceleration"
+)
 ax_alt.set_xlabel("Time [s]")
 ax_alt.set_ylabel("Altitude [m]")
 ax_alt.set_title(f"Altitude (apogee {z[i_apo]:.0f} m at {t[i_apo]:.1f} s)")
-
-# Speed
-ax_spd.plot(t, speed, **line)
-ax_spd.set_xlabel("Time [s]")
-ax_spd.set_ylabel("Speed [m/s]")
-ax_spd.set_title(f"Speed (max {speed[i_v]:.1f} m/s)")
-
-# Acceleration
-ax_acc.plot(t, accel / c.g, **line)
-ax_acc.set_xlabel("Time [s]")
-ax_acc.set_ylabel("Acceleration [g]")
-ax_acc.set_title(f"Acceleration (max {accel[i_a] / c.g:.1f} g)")
+ax_alt.legend()
 
 # Chamber pressure
 p_psi = p_arr * c.PA2PSI
@@ -188,7 +198,29 @@ ax_thrust.set_xlabel("Time [s]")
 ax_thrust.set_ylabel("Sea-Level Thrust [lbf]")
 ax_thrust.set_title(f"Sea-Level Thrust (max {np.max(thrust_lbf):.1f} lbf)")
 
-for a in (ax_alt, ax_spd, ax_acc, ax_pc, ax_thrust):
+# Speed and acceleration
+fig_dynamics, (ax_spd, ax_acc) = plt.subplots(2, 1, figsize=(10, 7), sharex=True)
+
+ax_spd.plot(t, speed, label="Simulation", **line)
+ax_spd.plot(
+    flight_time_height, flight_speed_integrated, color="#e07a24", lw=1.5,
+    label="Integrated acceleration"
+)
+ax_spd.set_ylabel("Speed [m/s]")
+ax_spd.set_title("Measured and Simulated Speed")
+ax_spd.legend()
+
+ax_acc.plot(t, accel, label="Simulation", **line)
+ax_acc.plot(
+    flight_time_height, flight_acceleration_mps2, color="#e07a24", lw=1.5,
+    label="Measured acceleration (sign inverted)"
+)
+ax_acc.set_xlabel("Time [s]")
+ax_acc.set_ylabel("Acceleration [m/s^2]")
+ax_acc.set_title("Measured and Simulated Acceleration")
+ax_acc.legend()
+
+for a in (ax_alt, ax_pc, ax_thrust):
     a.axvline(t_burn, color="gray", ls="--", lw=1)
     a.text(t_burn, 0.97, " burnout", transform=a.get_xaxis_transform(),
            va="top", color="gray", fontsize=9)
@@ -198,14 +230,23 @@ for a in axs.flat:
 
 fig.tight_layout()
 
+for a in (ax_spd, ax_acc):
+    a.axvline(t_burn, color="gray", ls="--", lw=1)
+    a.text(t_burn, 0.97, " burnout", transform=a.get_xaxis_transform(),
+           va="top", color="gray", fontsize=9)
+    a.grid(alpha=0.3)
+    a.spines[["top", "right"]].set_visible(False)
+
+fig_dynamics.tight_layout()
+
 # Compare the simulated trajectory and chamber pressure with flight data.
 fig_compare, (ax_height_compare, ax_pc_compare, ax_thrust_compare) = plt.subplots(
     3, 1, figsize=(10, 11)
 )
 ax_height_compare.plot(t, z * c.M2FT, color="#2a6fdb", lw=2, label="Simulation")
 ax_height_compare.plot(
-    flight_time_height, flight_height * c.M2FT, color="#e07a24", lw=1.5,
-    label="Flight data"
+    flight_time_height, flight_height_integrated * c.M2FT,
+    color="#e07a24", lw=1.5, label="Integrated acceleration"
 )
 ax_height_compare.plot(
     t_flight_thrust, z_flight_thrust * c.M2FT, color="#2ca02c", lw=2.5,
