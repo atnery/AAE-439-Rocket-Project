@@ -17,12 +17,19 @@ def atmosphere(h):
 
     return P, rho
 
-def rocket_2dof(rocket_params, motor_params, prop_params, launch_params, burn_data):            
+def rocket_2dof(rocket_params, motor_params, prop_params, launch_params, burn_data,
+                thrust_data=None):
     d_rocket, m_inert = rocket_params
     id_case, L_case, d_throat, d_exit = motor_params
     c_star, gamma, rho_p, a, n = prop_params
     launch_angle, rail_length, wind_speed = launch_params
     time_arr, Pc_arr, m_prop_arr = burn_data
+    if thrust_data is not None:
+        thrust_time_arr, thrust_arr = thrust_data
+        if len(thrust_time_arr) != len(thrust_arr) or len(thrust_time_arr) < 2:
+            raise ValueError("Thrust time and thrust arrays must have matching samples.")
+        if np.any(np.diff(thrust_time_arr) <= 0.0):
+            raise ValueError("Thrust times must be strictly increasing.")
 
     Cd = 0.45            
     s = 0.25 * np.pi * d_rocket**2
@@ -39,15 +46,21 @@ def rocket_2dof(rocket_params, motor_params, prop_params, launch_params, burn_da
 
     def get_Pc(t):
         return np.interp(t, time_arr, Pc_arr)
+
+    def get_thrust(t):
+        return np.interp(t, thrust_time_arr, thrust_arr, left=0.0, right=0.0)
     
     def dynamics(t, y):
         x, z, vx, vz = y
 
         Pa, rho = atmosphere(z)
         m = get_mass(t) if t <= time_arr[-1] else m_inert # Vehicle mass
-        Pc = get_Pc(t) if t <= time_arr[-1] else 0.0 # Chamber pressure
-        cf = calc_cf(Pc, Pa, At, Ae, gamma) # Thrust coefficient
-        T = cf * Pc * At # Thrust
+        if thrust_data is None:
+            Pc = get_Pc(t) if t <= time_arr[-1] else 0.0 # Chamber pressure
+            cf = calc_cf(Pc, Pa, At, Ae, gamma) # Thrust coefficient
+            T = cf * Pc * At # Thrust
+        else:
+            T = get_thrust(t)
 
         dist = np.hypot(x, z)
 
@@ -70,7 +83,10 @@ def rocket_2dof(rocket_params, motor_params, prop_params, launch_params, burn_da
 
         return [vx, vz, ax, az]
 
-    t_burn = time_arr[-1]
+    t_burn = (
+        max(time_arr[-1], thrust_time_arr[-1])
+        if thrust_data is not None else time_arr[-1]
+    )
 
     def rail_exit(t, y):
         return np.hypot(y[0], y[1]) - rail_length
@@ -83,6 +99,8 @@ def rocket_2dof(rocket_params, motor_params, prop_params, launch_params, burn_da
     apogee.direction = -1
 
     dt = np.min(np.diff(time_arr))
+    if thrust_data is not None:
+        dt = min(dt, np.min(np.diff(thrust_time_arr)))
 
     # On the rail
     rail = solve_ivp(dynamics, [0, t_burn], y0, events=rail_exit, max_step=dt)
